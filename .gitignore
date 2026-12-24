@@ -1,0 +1,34 @@
+# macOS
+.DS_Store
+
+# Claude Code local files
+.claude/skills/
+.claude/settings.local.json
+
+# Gradle / Kotlin build output
+server/build/
+server/.gradle/
+server/.kotlin/
+out/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# Secrets and machine-specific settings (never commit these)
+.env
+.env.*
+!.env.example
+local.properties
+application-local.properties
+application-secret.properties
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# Logs
+*.log
+hs_err_pid*

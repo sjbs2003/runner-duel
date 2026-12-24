@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Runner Duel tests</title>
+<pre id="out">Running…</pre>
+<script type="module">
+  import { rowAt, padAt, gemsAt, halfLength } from './js/track.js';
+  import { currentSpeed, speedAt, padFactor, tangleAmount } from './js/run.js';
+  import { createRun, act, step } from './js/run.js';
+  import { QUALITY, DEFAULT_QUALITY, loadQuality, saveQuality, pixelRatioFor, isWeakDevice, createFrameGovernor } from './js/quality.js';
+  import { FIRST_ROW_AT, ROW_GAP, PAD_SECONDS, PAD_RECOVER_SECONDS, PAD_BOOST_METRES, GEM_BEFORE_CAR } from './js/config.js';
+
+  const results = [];
+  const check = (name, ok) => results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
+  const run1 = (seed, seconds) => { const r = createRun(seed); for (let i = 0; i < seconds * 120; i++) step(r, 1 / 120); return r; };
+
+  // Graphics settings
+  const fakeStorage = (initial = {}) => ({ data: { ...initial }, getItem(k) { return k in this.data ? this.data[k] : null; }, setItem(k, v) { this.data[k] = v; } });
+  check('there are low, medium and high graphics, each asking for more work than the one before',
+    ['low', 'medium', 'high'].every(n => n in QUALITY) &&
+    QUALITY.low.pixelRatio < QUALITY.medium.pixelRatio && QUALITY.medium.pixelRatio < QUALITY.high.pixelRatio &&
+    !QUALITY.low.shadows && QUALITY.medium.shadows && QUALITY.high.shadows &&
+    QUALITY.medium.shadowSize < QUALITY.high.shadowSize);
+  check('graphics default to medium when nothing (or nonsense) is saved', loadQuality(fakeStorage()) === 'medium' &&
+    loadQuality(fakeStorage({ 'runner-duel-graphics': 'ultra' })) === DEFAULT_QUALITY &&
+    loadQuality({ getItem() { throw new Error('blocked'); } }) === DEFAULT_QUALITY);
+  check('a saved graphics choice comes back next time', ['low', 'medium', 'high'].every(n => { const st = fakeStorage(); saveQuality(n, st); return loadQuality(st) === n; }));
+  check('draw resolution is the screen\'s own, capped by the setting', pixelRatioFor('low', 3) === 1 && pixelRatioFor('medium', 3) === 1.5 &&
+    pixelRatioFor('high', 3) === 2 && pixelRatioFor('high', 1) === 1);
+  const strong = { deviceMemory: 8, hardwareConcurrency: 8 }, weak = { deviceMemory: 2 };
+  const framesAt = (nav, name, screenHz) => {
+    const g = createFrameGovernor(nav);
+    let drawn = 0;
+    for (let t = 0; t < 2000; t += 1000 / screenHz) if (g.shouldDraw(t, name)) drawn++;
+    return drawn / 2;
+  };
+  check('60 fps is held to 60 on a 120 Hz screen and passes every frame on a 60 Hz one', ['low', 'medium', 'high'].every(n =>
+    framesAt(strong, n, 120) >= 58 && framesAt(strong, n, 120) <= 62 && framesAt(strong, n, 60) >= 58 && framesAt(strong, n, 60) <= 62));
+  check('a weak phone is held to 40, on a 120 Hz screen and on a 60 Hz one', ['low', 'high'].every(n =>
+    framesAt(weak, n, 120) >= 38 && framesAt(weak, n, 120) <= 42 && framesAt(weak, n, 60) >= 38 && framesAt(weak, n, 60) <= 42));
+  check('every graphics setting runs at 60 on a capable phone', ['low', 'medium', 'high'].every(n => createFrameGovernor(strong).fps(n) === 60));
+  check('a phone with little memory or few cores starts at 40', isWeakDevice({ deviceMemory: 2, hardwareConcurrency: 8 }) &&
+    isWeakDevice({ deviceMemory: 8, hardwareConcurrency: 4 }) && !isWeakDevice(strong) && !isWeakDevice({}) &&
+    ['low', 'medium', 'high'].every(n => createFrameGovernor(weak).fps(n) === 40));
+  check('a phone that cannot keep up with 60 drops to 40 by itself', (() => {
+    const g = createFrameGovernor(strong);
+    for (let i = 0; i < 119; i++) g.note(33);
+    const before = g.fps('high');
+    g.note(33);
+    return before === 60 && g.fps('high') === 40 && g.slow;
+  })());
+  check('a phone that keeps up stays at 60, through the odd stutter and pause', (() => {
+    const g = createFrameGovernor(strong);
+    for (let i = 0; i < 1000; i++) g.note(i % 20 === 0 ? 40 : i % 300 === 0 ? 2000 : 16.7);
+    return g.fps('low') === 60 && !g.slow;
+  })());
+
+  check('same seed gives the same track',
+    [...Array(200).keys()].every(i => JSON.stringify(rowAt(7, i)) === JSON.stringify(rowAt(7, i))));
+  check('different seeds give different tracks',
+    JSON.stringify([...Array(20).keys()].map(i => rowAt(1, i))) !== JSON.stringify([...Array(20).keys()].map(i => rowAt(2, i))));
+  check('never two vehicles side by side',
+    [...Array(5000).keys()].every(i => rowAt(3, i).obstacles.filter(o => o.type === 'parked' || o.type === 'car').length <= 1));
+
+  // Find seeds whose first row has a given obstacle in the middle lane.
+  const seedWith = type => { for (let s = 0; ; s++) if (rowAt(s, 0).obstacles.some(o => o.lane === 1 && o.type === type)) return s; };
+  const passFirstRow = (type, action) => {
+    const r = createRun(seedWith(type));
+    let acted = false;
+    while (r.alive && r.distance < FIRST_ROW_AT + 2) {
+      if (!acted && action && r.distance > FIRST_ROW_AT - 2.2) { act(r, action); acted = true; }
+      step(r, 1 / 120);
+    }
+    return r.alive;
+  };
+
+  check('running into a parked car crashes', !passFirstRow('parked'));
+  check('an oncoming car crashes into you', !passFirstRow('car'));
+  check('jumping clears a spiky plant', passFirstRow('plant', 'jump'));
+  check('sliding clears a barrier', passFirstRow('barrier', 'slide'));
+  check('jumping does not clear a car', !passFirstRow('parked', 'jump'));
+  check('nothing stands where an oncoming car has yet to drive',
+    [...Array(5000).keys()].every(i => rowAt(3, i).obstacles.filter(o => o.type === 'car')
+      .every(car => [1, 2, 3, 4].every(n => !rowAt(3, i + n).obstacles.some(o => o.lane === car.lane && o.type !== 'car')))));
+  check('a jump pressed just before landing still happens', (() => {
+    const r = createRun(1);
+    act(r, 'jump');
+    for (let i = 0; i < 10; i++) step(r, 1 / 120);
+    while (r.y > 0.3 || r.vy > 0) step(r, 1 / 120);
+    act(r, 'jump');
+    for (let i = 0; i < 20; i++) step(r, 1 / 120);
+    return r.y > 0.3;
+  })());
+  check('cannot leave the track on the left', (() => { const r = createRun(1); act(r, 'left'); act(r, 'left'); return r.lane === 0; })());
+  check('a crashed run stops moving', (() => { const r = run1(seedWith('parked'), 10); const d = r.distance; step(r, 1); return !r.alive && r.distance === d; })());
+
+  check('buses are as common as trucks, and the first bus comes early', (() => {
+    let bus = 0, truck = 0, early = 0;
+    for (let seed = 1; seed <= 30; seed++) {
+      const rows = [...Array(400).keys()].map(i => rowAt(seed, i));
+      for (const row of rows) for (const o of row.obstacles) { if (o.body === 'bus') bus++; if (o.body === 'truck') truck++; }
+      if (rows.some(row => row.distance < 250 && row.obstacles.some(o => o.body === 'bus'))) early++;
+    }
+    return Math.abs(bus - truck) < bus * 0.1 && early >= 24;
+  })());
+  check('a bus or truck comes after the right number of cars', (() => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const bodies = [...Array(600).keys()].flatMap(i => rowAt(seed, i).obstacles.map(o => o.body).filter(Boolean));
+      let cars = 0, expected = 'bus';
+      for (const body of bodies) {
+        if (body === 'car') { cars++; continue; }
+        const [min, max] = expected === 'bus' ? [4, 7] : [7, 11];
+        if (body !== expected || cars < min || cars > max) return false;
+        cars = 0;
+        expected = expected === 'bus' ? 'truck' : 'bus';
+      }
+    }
+    return true;
+  })());
+  // Runs past the first row from a middle-lane obstacle, optionally stepping into an empty left lane.
+  const passRow = (type, actions) => {
+    let seed = 0;
+    for (;; seed++) {
+      const o = rowAt(seed, 0).obstacles;
+      if (o.some(x => x.lane === 1 && x.type === type) && !o.some(x => x.lane === 0)) break;
+    }
+    const r = createRun(seed);
+    const todo = [...actions];
+    while (r.alive && r.distance < FIRST_ROW_AT + 4) {
+      if (todo.length && r.distance > FIRST_ROW_AT - todo[0][1]) act(r, todo.shift()[0]);
+      step(r, 1 / 120);
+    }
+    return r;
+  };
+  check('dodging a parked car does not fill the bar', (() => { const r = passRow('parked', [['left', 6]]); return r.alive && r.stage === 0; })());
+  check('dodging an oncoming car fills one stage of the bar', (() => {
+    const r = passRow('car', [['left', 3]]);
+    return r.alive && r.stage === 1 && currentSpeed(r) > currentSpeed({ ...r, stage: 0 });
+  })());
+  check('moving away early does not fill the bar', (() => { const r = passRow('car', [['left', 8]]); return r.alive && r.stage === 0; })());
+  check('jumping a bush does not fill the bar', (() => { const r = passRow('plant', [['jump', 2.2]]); return r.alive && r.stage === 0; })());
+  check('sliding under a barrier does not fill the bar', (() => { const r = passRow('barrier', [['slide', 2.2]]); return r.alive && r.stage === 0; })());
+  check('super jump clears a car, once', (() => {
+    const r = createRun(seedWith('parked'));
+    r.superReady = true;
+    r.stage = 7;
+    let acted = false;
+    while (r.alive && r.distance < FIRST_ROW_AT + 5) {
+      if (!acted && r.distance > FIRST_ROW_AT - 6) { act(r, 'super'); acted = true; }
+      step(r, 1 / 120);
+    }
+    return r.alive && !r.superReady && r.stage === 0;
+  })());
+  check('no super jump without a full bar', (() => { const r = createRun(1); act(r, 'super'); return r.y === 0 && r.vy === 0; })());
+
+  // Runs at the first parked bus or truck, doing the given action shortly before it.
+  const atBigVehicle = action => {
+    for (let seed = 1; ; seed++) {
+      for (let i = 0; i < 80; i++) {
+        const row = rowAt(seed, i);
+        const big = row.obstacles.find(o => o.type === 'parked' && (o.body === 'bus' || o.body === 'truck'));
+        if (!big) continue;
+        const r = Object.assign(createRun(seed), { distance: row.distance - 8, lane: big.lane, x: big.lane });
+        let acted = false;
+        while (r.alive && r.distance < row.distance + 5) {
+          if (!acted && r.distance > row.distance - 5) { act(r, action); acted = true; }
+          step(r, 1 / 120);
+        }
+        return r.alive;
+      }
+    }
+  };
+  check('sliding takes you all the way under a bus or truck', atBigVehicle('slide'));
+  check('jumping does not clear a bus or truck', !atBigVehicle('jump'));
+  check('the lane stays empty after a bus or truck',
+    [...Array(20).keys()].every(seed => [...Array(500).keys()].every(i =>
+      rowAt(seed, i).obstacles.filter(o => o.body === 'bus' || o.body === 'truck')
+        .every(big => !rowAt(seed, i + 1).obstacles.some(o => o.lane === big.lane)))));
+
+  // Swipes up with a full bar, just before the first row.
+  const swipeWithSuper = type => {
+    const r = Object.assign(createRun(seedWith(type)), { stage: 7, superReady: true });
+    let acted = false;
+    while (r.alive && r.distance < FIRST_ROW_AT + 6) {
+      if (!acted && r.distance > FIRST_ROW_AT - (type === 'plant' ? 2.2 : 5)) { act(r, 'jump'); acted = true; }
+      step(r, 1 / 120);
+    }
+    return r;
+  };
+  check('a swipe up uses the super jump on a car', (() => { const r = swipeWithSuper('parked'); return r.alive && !r.superReady; })());
+  check('a swipe up uses the super jump on a barrier', (() => { const r = swipeWithSuper('barrier'); return r.alive && !r.superReady; })());
+  check('a bush takes a normal jump and keeps the super jump', (() => { const r = swipeWithSuper('plant'); return r.alive && r.superReady; })());
+  check('a super jump does not clear a bus or truck', (() => {
+    for (let seed = 1; ; seed++) {
+      for (let i = 0; i < 80; i++) {
+        const row = rowAt(seed, i);
+        const big = row.obstacles.find(o => o.type === 'parked' && (o.body === 'bus' || o.body === 'truck'));
+        if (!big) continue;
+        const r = Object.assign(createRun(seed), { distance: row.distance - 6, lane: big.lane, x: big.lane, superReady: true });
+        act(r, 'super');
+        while (r.alive && r.distance < row.distance + 5) step(r, 1 / 120);
+        return !r.alive;
+      }
+    }
+  })());
+  check('300 metres takes well over half a minute', (() => { let d = 0, t = 0; while (d < 300) { d += speedAt(d) / 10; t += 0.1; } return t > 35; })());
+
+  check('most rows have a vehicle, and bushes and barriers are common but fewer than vehicles', (() => {
+    const rows = [...Array(2000).keys()].map(i => rowAt(11, i).obstacles);
+    const vehicles = rows.filter(o => o.some(x => x.body)).length;
+    const extras = rows.flat().filter(x => x.type === 'plant' || x.type === 'barrier').length;
+    return vehicles > rows.length * 0.7 && extras > rows.length * 0.3 && extras < vehicles;
+  })());
+
+  // Pads: green is faster, red is slower
+  const firstPad = (seed, lane, kind) => {
+    for (let i = 0; ; i++) { const p = padAt(seed, i); if (p && (lane === undefined || p.lane === lane) && (!kind || p.kind === kind)) return p; }
+  };
+  // Starts a run one metre before a pad, in the given lane, and runs two metres past it.
+  const overPad = (pad, lane) => {
+    const r = Object.assign(createRun(1), { distance: pad.distance - 1, lane, x: lane });
+    const startSpeed = currentSpeed(r);
+    while (r.alive && r.distance < pad.distance + 2) step(r, 1 / 120);
+    return { r, startSpeed };
+  };
+  // The pad's seed matters now: a pad's lane depends on the track, so run on the pad's own seed.
+  const overSeededPad = (seed, pad, lane) => {
+    const r = Object.assign(createRun(seed), { distance: pad.distance - 1, lane, x: lane });
+    const startSpeed = currentSpeed(r);
+    while (r.alive && r.distance < pad.distance + 2) step(r, 1 / 120);
+    return { r, startSpeed };
+  };
+  const allPads = (seed, n) => [...Array(n).keys()].map(i => padAt(seed, i)).filter(Boolean);
+  check('pads are the same for the same seed',
+    [...Array(300).keys()].every(i => JSON.stringify(padAt(9, i)) === JSON.stringify(padAt(9, i))));
+  check('pads sit in a real lane, between rows',
+    allPads(5, 2000).every(p => p.lane >= 0 && p.lane < 3 && p.distance === FIRST_ROW_AT + p.index * ROW_GAP + ROW_GAP / 2));
+  check('pads are not too many: about one gap in ten, so one every 130 metres or so', (() => {
+    const n = allPads(4, 12000).length;
+    return n > 12000 * 0.075 && n < 12000 * 0.125;
+  })());
+  check('there are green and red pads, with red about 10% more common', (() => {
+    const pads = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].flatMap(seed => allPads(seed, 4000));
+    const green = pads.filter(p => p.kind === 'boost').length, red = pads.length - green;
+    return green > 0 && red / green > 1.0 && red / green < 1.25;
+  })());
+  check('red and green pads come in a random order, not a pattern', (() => {
+    const kinds = allPads(3, 6000).map(p => p.kind);
+    const runs = kinds.slice(1).filter((k, i) => k !== kinds[i]).length;   // changes of colour from one pad to the next
+    const sameInARow = Math.max(...kinds.reduce((a, k, i) => (i && k === kinds[i - 1] ? a[a.length - 1]++ : a.push(1), a), []));
+    return runs > kinds.length * 0.4 && runs < kinds.length * 0.6 && sameInARow >= 4 && sameInARow < 20;   // streaks happen, as they do at random
+  })());
+  check('pads show up in all three lanes', [0, 1, 2].every(lane => !!firstPad(3, lane)));
+  check('different seeds give different pads',
+    JSON.stringify(allPads(1, 100)) !== JSON.stringify(allPads(2, 100)));
+  check('running over a green pad makes you 20% faster', (() => {
+    const pad = firstPad(1, 1, 'boost'), { r, startSpeed } = overSeededPad(1, pad, 1);
+    return r.alive && r.effects.length === 1 && Math.abs(currentSpeed(r) / startSpeed - 1.2) < 0.01;
+  })());
+  check('running over a red pad makes you 40% slower', (() => {
+    const pad = firstPad(1, 1, 'slow'), { r, startSpeed } = overSeededPad(1, pad, 1);
+    return r.alive && r.effects.length === 1 && Math.abs(currentSpeed(r) / startSpeed - 0.6) < 0.01;
+  })());
+  check('a pad in another lane does nothing', (() => {
+    const pad = firstPad(1, 2), { r } = overSeededPad(1, pad, 0);
+    return r.alive && r.effects.length === 0;
+  })());
+  check('a pad can only be taken once', (() => {
+    const pad = firstPad(1, 1), { r } = overSeededPad(1, pad, 1);
+    r.effects.length = 0;
+    r.distance = pad.distance - 0.5; // back up and run over it again
+    for (let i = 0; i < 120; i++) step(r, 1 / 120);
+    return !r.effects.some(e => e.kind === 'slow' || e.kind === 'boost');
+  })());
+  check('the effect wears off', (() => {
+    const r = Object.assign(createRun(1), { effects: [{ kind: 'slow', left: 0.5 }, { kind: 'boost', left: 100 }] });
+    for (let i = 0; i < 120; i++) step(r, 1 / 120);   // one second
+    return r.effects.length === 1 && r.effects[0].kind === 'boost';   // the short one is gone, the long one stays
+  })());
+  check('even a pile of green pads stays under the server speed limit', (() => {
+    const r = Object.assign(createRun(1), { distance: 1e6, stage: 7, effects: Array.from({ length: 10 }, () => ({ kind: 'boost', left: 3 })) });
+    return currentSpeed(r) < 28;
+  })());
+  // Two pads in a row both count, and their effects add up.
+  const backToBack = kind => {
+    for (let seed = 1; seed < 3000; seed++) for (let i = 0; i < 400; i++) {
+      const a = padAt(seed, i), b = padAt(seed, i + 1);
+      if (a && b && a.lane === b.lane && a.kind === kind && b.kind === kind && !rowAt(seed, i + 1).obstacles.some(o => o.lane === a.lane)) return { seed, a, b };
+    }
+    return null;
+  };
+  const throughTwo = pair => {
+    const r = Object.assign(createRun(pair.seed), { distance: pair.a.distance - 1, lane: pair.a.lane, x: pair.a.lane });
+    const base = currentSpeed(r);
+    while (r.alive && r.distance < pair.b.distance + 0.3) step(r, 1 / 120);
+    return { r, base };
+  };
+  check('two green effects at once make you 44% faster', (() => {
+    const r = Object.assign(createRun(1), { effects: [{ kind: 'boost', left: 100 }, { kind: 'boost', left: 100 }] });
+    return Math.abs(currentSpeed(r) / speedAt(r.distance) - 1.44) < 0.001;
+  })());
+  check('two greens may come back to back, but never three within one boost', [...Array(40).keys()].every(k => {
+    const greens = allPads(k + 1, 4000).filter(p => p.kind === 'boost');
+    return greens.every((p, i) => {
+      const running = greens.slice(0, i).filter(q => p.distance - q.distance < PAD_BOOST_METRES);
+      return running.length === 0 || (running.length === 1 && p.distance - running[0].distance <= 26);
+    });
+  }));
+  check('back-to-back green pairs do happen', [...Array(40).keys()].some(k => {
+    const greens = allPads(k + 1, 4000).filter(p => p.kind === 'boost');
+    return greens.some((p, i) => i && p.distance - greens[i - 1].distance <= 26);
+  }));
+  check('two green pads in a row both count, and you get 44% faster', (() => {
+    const pair = backToBack('boost');
+    if (!pair) return false;
+    const { r, base } = throughTwo(pair);
+    return r.alive && r.effects.length === 2 && Math.abs(currentSpeed(r) / base - 1.44) < 0.02;
+  })());
+  check('red pads are not held back while a boost is running', (() => {
+    const pads = allPads(5, 8000);
+    return pads.some((p, i) => p.kind === 'slow' && i && pads[i - 1].kind === 'boost' && p.distance - pads[i - 1].distance < PAD_BOOST_METRES);
+  })());
+  check('a green pad lasts for 150 metres, however fast or slow you run', (() => {
+    const pad = firstPad(1, 1, 'boost'), { r } = overSeededPad(1, pad, 1);
+    const left = r.effects[0].left;
+    // Run on until it ends (off the road, so nothing is in the way) and see how far that was.
+    const probe = Object.assign(createRun(1), { effects: [{ kind: 'boost', left }], distance: 0 });
+    for (let metres = 0; probe.effects.length && metres < 400; metres = probe.distance) {
+      const before = probe.distance;
+      probe.distance += currentSpeed(probe) / 120;
+      for (const e of probe.effects) e.left -= probe.distance - before;
+      probe.effects = probe.effects.filter(e => e.left > 0);
+    }
+    return left > PAD_BOOST_METRES - 4 && left <= PAD_BOOST_METRES && Math.abs(probe.distance - left) < 0.2;
+  })());
+  check('two red pads in a row both count too', (() => {
+    const pair = backToBack('slow');
+    if (!pair) return false;
+    const { r, base } = throughTwo(pair);
+    return r.alive && r.effects.length === 2 && Math.abs(currentSpeed(r) / base - 0.36) < 0.02;
+  })());
+  check('a green pad and a red pad cancel part of each other out', (() => {
+    const r = Object.assign(createRun(1), { effects: [{ kind: 'boost', left: 3 }, { kind: 'slow', left: 3 }] });
+    return Math.abs(currentSpeed(r) / speedAt(r.distance) - 0.72) < 0.001;
+  })());
+
+  // After a red pad, speed climbs back up smoothly instead of jumping to normal.
+  check('a red pad slows you for about 3 seconds, then speed eases back to normal without a jump', (() => {
+    // A fresh red pad gives its 3 seconds plus the recovery time. Watch the speed factor over time, off the
+    // road, so nothing else can interfere.
+    const pad = firstPad(1, 1, 'slow'), { r } = overSeededPad(1, pad, 1), seen = [];
+    const probe = Object.assign(createRun(1), { effects: [{ kind: 'slow', left: PAD_SECONDS + PAD_RECOVER_SECONDS }] });
+    for (let i = 0; i < 6 * 120; i++) {
+      seen.push(padFactor(probe));
+      for (const eff of probe.effects) eff.left -= 1 / 120;   // the same countdown step() does
+      probe.effects = probe.effects.filter(eff => eff.left > 0);
+    }
+    const rises = seen.slice(1).map((f, i) => f - seen[i]);
+    const heldFor = seen.filter(f => Math.abs(f - 0.6) < 1e-9).length / 120;
+    return r.effects[0].left > PAD_RECOVER_SECONDS && r.effects[0].left <= PAD_SECONDS + PAD_RECOVER_SECONDS &&   // the pad did grant it
+      Math.abs(seen[0] - 0.6) < 1e-9 && heldFor > 2.9 && heldFor < 3.1 &&   // slowed 3 seconds
+      rises.every(d => d >= -1e-12) && Math.max(...rises) < 0.01 &&               // only ever climbs, in small steps
+      seen.some(f => f > 0.7 && f < 0.9) && seen[seen.length - 1] === 1;          // passes through the middle, ends normal
+  })());
+  check('speed is back to normal once the recovery is over', (() => {
+    const r = Object.assign(createRun(1), { effects: [{ kind: 'slow', left: 0.001 }] });
+    return Math.abs(padFactor(r) - 1) < 0.001;
+  })());
+
+  // A red pad slows you down, but you must still be able to slide under a barrier.
+  const slideUnderBarrier = (slowed, metresBefore) => {
+    const seed = seedWith('barrier');
+    const r = Object.assign(createRun(seed), { distance: FIRST_ROW_AT - 9 });
+    if (slowed) r.effects.push({ kind: 'slow', left: 3 });
+    let slid = false;
+    while (r.alive && r.distance < FIRST_ROW_AT + 2) {
+      if (!slid && r.distance > FIRST_ROW_AT - metresBefore) { act(r, 'slide'); slid = true; }
+      step(r, 1 / 120);
+    }
+    return r.alive;
+  };
+  check('sliding under a barrier from a bit further away works at normal speed', slideUnderBarrier(false, 3.4));
+  check('sliding under a barrier from a bit further away works while slowed by a red pad', slideUnderBarrier(true, 3.4));
+  check('a slide covers the same road while slowed', (() => {
+    const normal = Object.assign(createRun(1), {}), slowed = Object.assign(createRun(1), { effects: [{ kind: 'slow', left: 3 }] });
+    act(normal, 'slide'); act(slowed, 'slide');
+    return Math.abs(normal.slideLeft * currentSpeed(normal) - slowed.slideLeft * currentSpeed(slowed)) < 0.01;
+  })());
+  check('a green pad does not shorten a slide', (() => {
+    const r = Object.assign(createRun(1), { effects: [{ kind: 'boost', left: 3 }] });
+    act(r, 'slide');
+    return r.slideLeft === 0.6;
+  })());
+
+  // The thing right after a pad, in the pad's lane.
+  const afterPad = (seed, p) => rowAt(seed, p.index + 1).obstacles.find(o => o.lane === p.lane);
+  const isBigBody = o => o.body === 'bus' || o.body === 'truck';
+  const kindAfter = (seed, p) => {
+    const o = afterPad(seed, p);
+    if (!o) return 'nothing';
+    return o.type === 'plant' || o.type === 'barrier' || isBigBody(o) ? 'obstacle' : 'car';
+  };
+  const afterShare = kind => {
+    const pads = [1, 2, 3, 4, 5].flatMap(seed => allPads(seed, 3000).map(p => ({ seed, p })));
+    return pads.filter(({ seed, p }) => kindAfter(seed, p) === kind).length / pads.length;
+  };
+  check('some pads have a bush, barrier, bus or truck after them', afterShare('obstacle') > 0.15 && afterShare('obstacle') < 0.5);
+  check('some pads have a car coming in their lane, so you must move over', afterShare('car') > 0.15 && afterShare('car') < 0.5);
+  check('some pads have nothing after them in their lane', afterShare('nothing') > 0.15 && afterShare('nothing') < 0.6);
+  check('you can take a pad and then move out of the way of the car', (() => {
+    for (let seed = 1; seed < 200; seed++) for (const p of allPads(seed, 200)) {
+      if (kindAfter(seed, p) !== 'car') continue;
+      const row = rowAt(seed, p.index + 1);
+      const target = [p.lane - 1, p.lane + 1].find(l => l >= 0 && l < 3 && !row.obstacles.some(o => o.lane === l));
+      if (target === undefined) continue;
+      const r = Object.assign(createRun(seed), { distance: p.distance - 1, lane: p.lane, x: p.lane });
+      let moved = false;
+      while (r.alive && r.distance < row.distance + 3) {
+        if (!moved && r.distance > p.distance + 1) { act(r, target < p.lane ? 'left' : 'right'); moved = true; }
+        step(r, 1 / 120);
+      }
+      return r.alive && r.effects.length > 0;
+    }
+    return false;
+  })());
+  check('all three kinds of thing turn up right after pads', (() => {
+    const seen = new Set();
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+      for (const p of allPads(seed, 3000)) { const o = afterPad(seed, p); if (o) seen.add(o.type === 'parked' ? 'big' : o.type); }
+    return seen.has('plant') && seen.has('barrier') && seen.has('big');
+  })());
+  check('you can pass a pad (green or red) and its bush by jumping', (() => {
+    for (let seed = 1; seed < 200; seed++) for (const p of allPads(seed, 200)) {
+      const o = afterPad(seed, p);
+      if (!o || o.type !== 'plant') continue;
+      const row = rowAt(seed, p.index + 1);
+      const r = Object.assign(createRun(seed), { distance: p.distance - 1, lane: p.lane, x: p.lane });
+      let jumped = false;
+      while (r.alive && r.distance < row.distance + 3) {
+        if (!jumped && r.distance > row.distance - 2.2) { act(r, 'jump'); jumped = true; }   // the same moment at any speed
+        step(r, 1 / 120);
+      }
+      return r.alive;
+    }
+    return false;
+  })());
+
+  // Gems: rare, and each one is at an obstacle: in front of a parked car, under a barrier, above a bush, or way up
+  const allGems = (seed, n) => [...Array(n).keys()].flatMap(i => gemsAt(seed, i));
+  const gemRow = g => rowAt(g.seed ?? 0, g.index + 1);
+  const tagged = (seed, n) => allGems(seed, n).map(g => ({ ...g, seed }));
+  check('gems are the same for the same seed',
+    [...Array(1000).keys()].every(i => JSON.stringify(gemsAt(8, i)) === JSON.stringify(gemsAt(8, i))));
+  const gemDistances = seed => allGems(seed, 3000).map(g => g.distance);
+  check('at most one gem per gap', [1, 2, 3].every(seed => [...Array(3000).keys()].every(i => gemsAt(seed, i).length <= 1)));
+  const gapsOf = seeds => seeds.flatMap(k => { const d = gemDistances(k); return d.slice(1).map((x, i) => x - d[i]); });
+  check('gems come every 400 to 500 metres or so, never back to back', (() => {
+    const gaps = gapsOf([...Array(40).keys()].map(k => k + 1));
+    return gaps.every(g => g >= 350) && gaps.filter(g => g <= 560).length >= gaps.length * 0.98;
+  })());
+  check('about one gem per 450 metres overall', (() => {
+    const gaps = gapsOf([...Array(40).keys()].map(k => k + 1)), mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+    return mean > 420 && mean < 500;
+  })());
+  check('the first gem comes between 200 and 300 metres', (() => {
+    const firsts = [...Array(60).keys()].map(k => gemDistances(k + 1)[0]);
+    return firsts.every(f => f >= 200) && firsts.filter(f => f <= 300).length >= firsts.length * 0.95;
+  })());
+
+  check('there are all four kinds of gem, and the sky ones are the least common', (() => {
+    const gems = [1, 2, 3, 4].flatMap(seed => tagged(seed, 20000)), count = type => gems.filter(g => g.type === type).length;
+    return ['car', 'barrier', 'bush', 'sky'].every(type => count(type) > 0) && count('sky') < count('car') && count('sky') < count('bush');
+  })());
+  check('gems turn up in all three lanes', [0, 1, 2].every(lane => allGems(4, 20000).some(g => g.lane === lane)));
+  check('a car gem is just in front of a parked car, in its lane', [1, 2, 3, 4].every(seed =>
+    tagged(seed, 20000).filter(g => g.type === 'car').every(g => {
+      const row = gemRow(g), car = row.obstacles.find(o => o.lane === g.lane && o.type === 'parked' && o.body === 'car');
+      return car && Math.abs(row.distance - g.distance - (halfLength(car) + GEM_BEFORE_CAR)) < 1e-9;
+    })));
+  check('a barrier gem is under a barrier, and a bush gem is above a bush', [1, 2, 3, 4].every(seed =>
+    tagged(seed, 20000).filter(g => g.type === 'barrier' || g.type === 'bush').every(g => {
+      const row = gemRow(g), o = row.obstacles.find(o => o.lane === g.lane);
+      return o && g.distance === row.distance && o.type === (g.type === 'barrier' ? 'barrier' : 'plant');
+    })));
+  check('a sky gem is above an obstacle and never above a bus or truck', [1, 2, 3, 4].every(seed =>
+    tagged(seed, 20000).filter(g => g.type === 'sky').every(g => {
+      const row = gemRow(g), o = row.obstacles.find(o => o.lane === g.lane);
+      return o && g.distance === row.distance && !(o.body === 'bus' || o.body === 'truck') && o.type !== 'car';
+    })));
+  // Finds the first gem of a kind, scanning seeds.
+  const findGem = type => { for (let seed = 1; seed < 200; seed++) for (let i = 0; i < 3000; i++) { const g = gemsAt(seed, i)[0]; if (g && g.type === type) return { seed, gem: g }; } };
+  // Runs a few metres up to a gem and a little past it, with an action at a distance before the gem.
+  const approach = ({ seed, gem }, { action, at = 2.2, run = {} } = {}) => {
+    const r = Object.assign(createRun(seed), { distance: gem.distance - 6, lane: gem.lane, x: gem.lane }, run);
+    let done = !action;
+    while (r.alive && r.distance < gem.distance + 0.5) {
+      if (!done && r.distance > gem.distance - at) { act(r, action); done = true; }
+      step(r, 1 / 120);
+    }
+    return r;
+  };
+  check('running in the lane in front of a parked car picks up its gem, before the car', (() => {
+    const found = findGem('car'), r = approach(found);
+    return r.alive && r.gems === 1;
+  })());
+  check('a car gem is grabbed while swerving past it, even well off its lane line', [0.5, 0.6].every(off => {
+    const found = findGem('car');
+    return approach(found, { run: { x: found.gem.lane + off } }).gems === 1;
+  }));
+  check('a car gem is missed from a full lane away', (() => {
+    const found = findGem('car');
+    return approach(found, { run: { x: found.gem.lane + 0.95, lane: found.gem.lane + 1 } }).gems === 0 || found.gem.lane + 1 > 2;
+  })());
+  check('being in another lane misses the car gem', (() => {
+    const found = findGem('car'), other = [0, 1, 2].find(l => Math.abs(l - found.gem.lane) >= 2);
+    return approach(found, { run: { lane: other, x: other } }).gems === 0;
+  })());
+  check('you can grab the car gem and then swerve around the car', (() => {
+    const { seed, gem } = findGem('car'), row = rowAt(seed, gem.index + 1);
+    const target = [gem.lane - 1, gem.lane + 1].find(l => l >= 0 && l < 3 && !row.obstacles.some(o => o.lane === l));
+    if (target === undefined) return true;   // no free lane beside it; fine, the other gems cover it
+    const r = Object.assign(createRun(seed), { distance: gem.distance - 6, lane: gem.lane, x: gem.lane });
+    let swerved = false;
+    while (r.alive && r.distance < row.distance + 3) {
+      if (!swerved && r.distance > gem.distance + 0.3) { act(r, target < gem.lane ? 'left' : 'right'); swerved = true; }
+      step(r, 1 / 120);
+    }
+    return r.alive && r.gems === 1;
+  })());
+  check('sliding under a barrier picks up its gem', (() => {
+    const r = approach(findGem('barrier'), { action: 'slide', at: 2.2 });
+    return r.alive && r.gems === 1;
+  })());
+  check('running into the barrier does not get the gem, and you are only slowed (you do not crash)', (() => {
+    const r = approach(findGem('barrier'));
+    return r.alive && r.gems === 0 && r.effects.some(e => e.kind === 'tangle');
+  })());
+  check('a late jump that clips the bush (and tangles you) still gets its gem', [0.8, 1.0, 1.4].every(d => {
+    const r = approach(findGem('bush'), { action: 'jump', at: d });
+    return r.alive && r.gems === 1;
+  }));
+  check('a car gem is still collected when you hop just before it', (() => {
+    const r = approach(findGem('car'), { action: 'jump', at: 0.6 });
+    return r.alive && r.gems === 1;
+  })());
+  check('a barrier gem is collected when the slide starts a little late', [0.8, 1.2].every(d => {
+    const r = approach(findGem('barrier'), { action: 'slide', at: d });
+    return r.alive && r.gems === 1;
+  }));
+  check('jumping over a bush picks up its gem', (() => {
+    const r = approach(findGem('bush'), { action: 'jump', at: 2.2 });
+    return r.alive && r.gems === 1;
+  })());
+  check('a bush gem is missed by running on the ground (you crash into the bush)', (() => {
+    const r = approach(findGem('bush'));
+    return !r.alive && r.gems === 0;
+  })());
+  check('a normal jump cannot reach a sky gem, but a super jump can', (() => {
+    const found = findGem('sky');
+    const normal = approach(found, { action: 'jump', at: 3 });
+    const sup = approach(found, { action: 'super', at: 3, run: { superReady: true, stage: 7 } });
+    return normal.gems === 0 && sup.alive && sup.gems === 1;
+  })());
+  check('a gem can only be collected once', (() => {
+    const found = findGem('car'), r = approach(found);
+    r.distance = found.gem.distance - 1.5;
+    for (let i = 0; i < 100; i++) step(r, 1 / 120);
+    return r.gems === 1;
+  })());
+
+  // Jumps while slowed by a red pad still carry you over a bush
+  check('a jump goes as high when slowed, and carries you the same distance along the road', (() => {
+    const measure = effects => {
+      const r = Object.assign(createRun(1), { effects });
+      act(r, 'jump');
+      let peak = 0, start = r.distance;
+      do { step(r, 1 / 1200); peak = Math.max(peak, r.y); } while (r.y > 0 || r.vy > 0);
+      return { peak, metres: r.distance - start };
+    };
+    const normal = measure([]), slowed = measure([{ kind: 'slow', left: 5 }]);
+    return Math.abs(slowed.peak - normal.peak) < 0.05 && Math.abs(slowed.metres / normal.metres - 1) < 0.04;
+  })());
+  check('you can still jump a bush while slowed by a red pad', (() => {
+    const seed = seedWith('plant');
+    const r = Object.assign(createRun(seed), { distance: FIRST_ROW_AT - 9, effects: [{ kind: 'slow', left: 6 }] });
+    let jumped = false;
+    while (r.alive && r.distance < FIRST_ROW_AT + 3) {
+      if (!jumped && r.distance > FIRST_ROW_AT - 2.2) { act(r, 'jump'); jumped = true; }
+      step(r, 1 / 120);
+    }
+    return r.alive;
+  })());
+  // A jump that is too late (or too early) for a bush tangles you in it instead of crashing; not jumping still crashes
+  const bushRun = (jumpAt, effects = []) => {
+    const r = Object.assign(createRun(seedWith('plant')), { distance: FIRST_ROW_AT - 9, effects });
+    let jumped = false, slowest = Infinity;
+    while (r.alive && r.distance < FIRST_ROW_AT + 3) {   // just the bush; the rows after it are another story
+      if (!jumped && jumpAt !== null && r.distance > FIRST_ROW_AT - jumpAt) { act(r, 'jump'); jumped = true; }
+      step(r, 1 / 120);
+      slowest = Math.min(slowest, currentSpeed(r) / speedAt(r.distance));
+    }
+    return { r, slowest };
+  };
+  check('not jumping at a bush still crashes', !bushRun(null).r.alive);
+  check('running into a barrier without sliding slows you down but does not crash you', (() => {
+    const r = Object.assign(createRun(seedWith('barrier')), { distance: FIRST_ROW_AT - 9 });
+    let slowest = Infinity;
+    while (r.alive && r.distance < FIRST_ROW_AT + 3) { step(r, 1 / 120); slowest = Math.min(slowest, currentSpeed(r) / speedAt(r.distance)); }
+    return r.alive && slowest < 0.75;
+  })());
+  check('sliding under a barrier is clean: no slowdown', (() => {
+    const r = Object.assign(createRun(seedWith('barrier')), { distance: FIRST_ROW_AT - 9 });
+    let slowest = Infinity, slid = false;
+    while (r.alive && r.distance < FIRST_ROW_AT + 3) {
+      if (!slid && r.distance > FIRST_ROW_AT - 2.2) { act(r, 'slide'); slid = true; }
+      step(r, 1 / 120);
+      slowest = Math.min(slowest, currentSpeed(r) / speedAt(r.distance));
+    }
+    return r.alive && slowest > 0.99;
+  })());
+  check('a well timed jump clears the bush cleanly, with no tangle', (() => {
+    const { r, slowest } = bushRun(2.2);
+    return r.alive && slowest > 0.99 && !r.effects.some(e => e.kind === 'tangle');
+  })());
+  check('jumping at the last moment tangles you in the bush instead of crashing', [0.3, 0.6, 1.0, 1.4].every(d => {
+    const { r, slowest } = bushRun(d);
+    return r.alive && slowest < 0.75;
+  }));
+  check('jumping too early, so you come down on the bush, tangles you too', [3.6, 4.2, 5].every(d => bushRun(d).r.alive));
+  check('a tangle lasts 16 metres, slows you down, then eases off to full speed', (() => {
+    const r = Object.assign(createRun(1), { effects: [{ kind: 'tangle', left: 16 }] });
+    const start = r.distance;
+    let slowest = 1;
+    while (r.effects.length && r.alive) { step(r, 1 / 120); slowest = Math.min(slowest, currentSpeed(r) / speedAt(r.distance)); }
+    return r.alive && Math.abs(r.distance - start - 16) < 0.2 && Math.abs(slowest - 0.7) < 0.02 && currentSpeed(r) === speedAt(r.distance);
+  })());
+  check('hitting the same bush twice (tangled, then landing in it) does not crash or tangle again', (() => {
+    const { r } = bushRun(4.2);
+    return r.alive && r.snagged.size === 1;
+  })());
+  check('a tangle also works while slowed by a red pad', (() => {
+    const { r } = bushRun(0.6, [{ kind: 'slow', left: 6 }]);
+    return r.alive;
+  })());
+
+  check('a slowed super jump still reaches its full height', (() => {
+    const r = Object.assign(createRun(1), { superReady: true, stage: 7, effects: [{ kind: 'slow', left: 5 }] });
+    act(r, 'super');
+    let peak = 0;
+    do { step(r, 1 / 1200); peak = Math.max(peak, r.y); } while (r.y > 0 || r.vy > 0);
+    return peak > 3.1;
+  })());
+
+  document.getElementById('out').textContent = results.join('\n');
+</script>

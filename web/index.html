@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Runner Duel</title>
+  <link rel="stylesheet" href="style.css">
+  <!-- Like a Gradle dependency: says where the name "three" comes from. -->
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div class="hud left">
+    <small>DISTANCE</small>
+    <div id="score">0 m</div>
+    <div id="gems"><img src="assets/gem.png" alt="gems"><span id="gem-count">0</span></div>
+    <div id="rival"></div>
+  </div>
+  <div class="hud right">
+    <small>SUPER JUMP</small>
+    <div id="bar"></div>
+    <div id="power">0/7</div>
+  </div>
+  <button id="super" hidden>SUPER<br>JUMP</button>
+  <div id="count"></div>
+  <div id="panel">
+    <h1 id="title">Runner Duel</h1>
+    <p id="message"></p>
+    <div id="menu">
+      <div>
+        <button class="suit chosen" data-suit="red" aria-label="Red suit"></button>
+        <button class="suit" data-suit="blue" aria-label="Blue suit"></button>
+      </div>
+      <button id="create">Play with a friend</button>
+      <div id="code">
+        <input id="code-input" inputmode="numeric" maxlength="4" placeholder="Code">
+        <button id="join">Join</button>
+      </div>
+      <button id="quick" class="plain">Quick match</button>
+      <button id="solo" class="plain">Practice alone</button>
+      <div id="graphics">
+        <small>GRAPHICS</small>
+        <button class="chip" data-quality="low">Low</button>
+        <button class="chip" data-quality="medium">Medium</button>
+        <button class="chip" data-quality="high">High</button>
+      </div>
+      <p id="fps-note" hidden>Drawing at 40 frames a second: this phone could not keep up with 60.</p>
+    </div>
+    <button id="again" hidden>Race again</button>
+    <button id="leave" class="plain" hidden>Back to menu</button>
+  </div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
