@@ -2,9 +2,14 @@
 
 A 1v1 endless runner. Browser client now, Kotlin Spring Boot server later.
 
+## Screenshots
+| Menu | Race a friend | Barrier ahead | Boost pad |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/menu.png" width="200" alt="Main menu"> | <img src="docs/screenshots/race.png" width="200" alt="Two runners racing"> | <img src="docs/screenshots/barrier.png" width="200" alt="Runner facing a barrier and cars"> | <img src="docs/screenshots/boost-pad.png" width="200" alt="Green speed pad on the road"> |
+
 ## Run it
     cd server && ./gradlew bootRun
-Open http://localhost:8080 on this Mac, or http://<mac-ip>:8080 on a phone on the same Wi-Fi
+Open http://localhost:8080 on this Mac, or `http://<mac-ip>:8080` on a phone on the same Wi-Fi
 (find the IP with `ipconfig getifaddr en0`). Server tests: `./gradlew test`.
 Rule tests: /tests.html. Needs internet to load Three.js.
 
